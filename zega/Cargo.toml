@@ -12,7 +12,7 @@ categories = ["database-implementations"]
 
 [features]
 default = ["http"]
-http = ["dep:ureq"]
+http = ["dep:ureq", "dep:rustls"]
 # APS 54 phase 1: `Storage::Sqlite`, the log kept as rows of a SQLite
 # database. Native only; off by default.
 sqlite = ["dep:turso_core", "dep:turso_parser"]
@@ -40,7 +40,13 @@ unicode-normalization = "0.1"
 hashbrown = { version = "0.17", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ureq = { version = "~3.4.2", optional = true, default-features = false, features = ["rustls"] }
+# rustls with the aws-lc-rs provider, never ring: aws-lc-rs offers the hybrid
+# post-quantum key exchange X25519MLKEM768 first, ring only X25519
+# (addiscorp/audit#117). `https::tls_config()` hands the provider to ureq.
+ureq = { version = "~3.4.2", optional = true, default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# `prefer-post-quantum` puts X25519MLKEM768 first in the client's key shares;
+# without it the hybrid group is supported but only used after a retry.
+rustls = { version = "0.23.45", optional = true, default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 # `.zga` bundles (APS 34, docs/files.md): blake3 content-addressing, and the
 # deterministic `.zgz` tar.gz. flate2 is already in the dependency tree
 # (zega-server); tar is the small maintained tar reader/writer — there is no
@@ -64,6 +70,10 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 proptest = "1"
+# tests/https_post_quantum.rs: a local TLS server (aws-lc-rs) with a throwaway
+# certificate, to see which key exchange the engine's HTTPS client negotiates.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
+webpki-roots = "1"
 tempfile = "3"
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 serde_json = { workspace = true }

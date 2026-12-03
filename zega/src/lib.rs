@@ -1,4 +1,6 @@
 pub mod linked;
+#[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+pub mod https;
 pub(crate) mod builtin;
 pub mod location;
 pub mod vector;

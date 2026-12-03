@@ -18,8 +18,9 @@ rpassword = "7"
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "signal"] }
 # The HTTPS client for `zega-server cloud`: the one the engine already links for HTTP
-# loads (same version, same rustls), so no new crate for the transport.
-ureq = { version = "~3.4.2", default-features = false, features = ["rustls"] }
+# loads (same version, same rustls), so no new crate for the transport. Its TLS
+# settings come from `zega::https::tls_config()` (aws-lc-rs, X25519MLKEM768).
+ureq = { version = "~3.4.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 url = "2.5"
 # One binary with SQLite storage built in (Sami, 27 Oct; APS 54).
 zega = { workspace = true, features = ["sqlite"] }
