@@ -119,6 +119,8 @@ impl Client {
             // No proxy from the environment: product behavior has no
             // environment variables (the engine's own HTTP loader does the same).
             .proxy(None)
+            // aws-lc-rs: the post-quantum hybrid key exchange (addiscorp/audit#117).
+            .tls_config(zega::https::tls_config().build())
             .build();
         Ok(Self {
             agent: ureq::Agent::new_with_config(config),

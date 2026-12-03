@@ -916,6 +916,7 @@ fn fetch_location(location: &str, allow_private: bool) -> Result<String, String>
         .max_redirects(0)
         .max_redirects_will_error(false)
         .proxy(None)
+        .tls_config(crate::https::tls_config().build())
         .build();
     let agent = ureq::Agent::with_parts(
         config,
