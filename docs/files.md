@@ -77,7 +77,7 @@ A File's bytes resolve in this order:
 
 A hash mismatch means the file changed on disk: it is **stale** — reported by
 `verify` and never resolved, so the wrong image is never shown. Re-index it.
-Engines that cannot read the local disk (the browser, zega.earth, cloud)
+Engines that cannot read the local disk (the browser, zega.earth, remote servers)
 treat a `String<file>` as absent and fall through to the asset or the remote.
 
 ## `@image` over url, file or blake3

@@ -2,7 +2,7 @@
   "name": "zegadb",
   "version": "0.1.1",
   "private": true,
-  "description": "The Zega developer CLI: manage Zega Cloud from a terminal, a script or an agent.",
+  "description": "The Zega developer CLI: run a Zega graph database locally from a terminal, a script or an agent.",
   "type": "module",
   "module": "src/zega.ts",
   "bin": {

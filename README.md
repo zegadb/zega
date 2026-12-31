@@ -92,7 +92,7 @@ route have been removed.
 `{ "ok": true, "result": ... }`. Errors return `{ "ok": false, "error": "..." }`
 with an error status. `GET /health` returns `{ "ok": true }`. `GET /stats`
 returns `{ "ok": true, "result": { "nodes": 3, "relationships": 1 } }`: the
-graph's size, which Zega Cloud shows against a graph's plan.
+graph's node and relationship counts.
 
 ```sh
 curl -s http://127.0.0.1:9342/zql \
@@ -174,60 +174,6 @@ for format, limits and WAL semantics.
 Release manifests contain `zega-server-darwin-arm64`, `zega-server-darwin-x64`,
 `zega-server-linux-x64` and `zega-server-windows-x64.exe`, with SHA-256 hashes. These are the artifact keys
 expected by the site's installer.
-
-### Manage Zega Cloud: `zega-server cloud`
-
-`zega-server cloud` talks to Zega Cloud's public management API
-(`https://cloud.zega.dev`, contract: `/openapi.json`). It needs an **API token**:
-make one in the dashboard at <https://dashboard.zega.dev/tokens>, with scope
-`read` (every GET) or `manage` (also creates, renames, deletes, deploys and
-settings), optionally for one project.
-
-```sh
-zega-server cloud login                  # paste the token (hidden prompt, or pipe it in); checked, then saved
-zega-server cloud whoami                 # which token: name, scope, project, expiry
-zega-server cloud projects               # list; `zega-server cloud projects <id>` shows one with its graphs
-zega-server cloud graphs                 # also: buckets, functions (each takes an <id>)
-zega-server cloud usage                  # this month's usage and bill per graph
-zega-server cloud regions
-zega-server cloud function logs <id> --status 500 --limit 20
-zega-server cloud function deploy <id> worker.js
-zega-server cloud function var set <id> REGION yyz
-zega-server cloud function secret set <id> API_KEY < key.txt    # value from stdin or a hidden prompt
-zega-server cloud function code <id> --out worker.js            # the deployed code, exactly
-zega-server cloud function create <project> hello               # also: bucket create <project> <name>
-zega-server cloud function rename <id> greeter                  # also: project, graph, bucket rename
-zega-server cloud function logging <id> on                      # logs are off until turned on, and billed
-zega-server cloud graph key create <graph> --name ci            # prints the secret once; also: bucket key
-zega-server cloud graph key list <graph>                        # also: key revoke <graph> <key>
-zega-server cloud graph domain add <graph> graph.example.com    # prints the CNAME to set; also: list, remove
-zega-server cloud graph monitoring set <graph> --keep-query-text on    # also: monitoring show
-zega-server cloud project delete <id>    # also: graph, bucket, function delete; asks first
-zega-server cloud logout                 # forget the token (it stays valid until revoked in the dashboard)
-```
-
-Output is an aligned table; `--json` prints the API's JSON unchanged. The token
-is read from stdin or a hidden prompt, never from an argument, and is stored in
-`cloud.json` with mode 0600 in `$XDG_CONFIG_HOME/zega` (`~/.config/zega`), or
-`%APPDATA%\zega` on Windows, together with the API address it belongs to
-(`--api https://cloud.zega.world` for staging); a stored token is never sent to
-another host. For CI, `--token-file <path>` uses the token in that file instead
-(one token, a final newline is fine), as `zega-server start --token-file` does. There
-is no environment variable for the token.
-
-A delete (`project`, `graph`, `bucket` or `function delete <id>`) shows what it
-will delete, by name and id, and asks you to type the id; nothing is sent before
-that. In a script, pass `--yes`. Without a terminal on stdin and without
-`--yes` it refuses and sends nothing. A new key's secret (`graph key create`,
-`bucket key create`) is printed once and the API cannot show it again; with
-`--json` the API's answer, secret included, is printed unchanged. `function
-code` prints the module byte for byte, or writes it to `--out <file>`.
-
-Creating a graph or project, resizing, spending caps, restoring a backup and
-managing tokens are money controls and are done in the dashboard: the API
-refuses them for any token (`session_required`) and `zega-server cloud` prints its
-answer. A command that fails exits non-zero and prints the API's message and
-code; on a 429 or 503 it says how long to wait and does not retry.
 
 ## Use it as a library
 

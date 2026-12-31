@@ -112,7 +112,7 @@ async function packLauncher(version, outDir, license) {
   await writeFile(resolve(directory, 'package.json'), JSON.stringify({
     name: 'zegadb',
     version,
-    description: 'zega: run Zega locally, build and deploy with Zega Cloud.',
+    description: 'zega: run a Zega graph database locally and open the explorer.',
     bin: { zega: 'bin/zega.js' },
     files: ['bin/zega.js'],
     engines: { node: '>=18' },
