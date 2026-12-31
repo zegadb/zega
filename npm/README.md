@@ -82,28 +82,13 @@ not initialize WASM. This supports custom asset hosting and SSR imports.
 
 ## Talking to a running zega
 
-`@zegadb/lib/client` calls a zega that is already running: a local
-`zega-server start`, or a Zega Cloud graph. It is `fetch` only, with no
-dependencies, no wasm and no Node built-ins, so it works unchanged in Workers
-(a Zega Cloud function), Node 22+, Bun, Deno and browsers, and adds about 4 KB
-(2 KB gzipped) to a bundle. Importing it never loads the engine.
+`@zegadb/lib/client` calls a running `zega-server` (`zega-server start`, local
+or self-hosted). It is `fetch` only, with no dependencies, no wasm and no Node
+built-ins, so it works unchanged in Workers, Node 22+, Bun, Deno and browsers,
+and adds about 4 KB (2 KB gzipped) to a bundle. Importing it never loads the
+engine.
 
-In a Zega Cloud function, the graph's address and key arrive as variables
-(`ZEGA_GRAPH_URL`, and the `zk_` key as `ZEGA_GRAPH_KEY`):
-
-```ts
-import { connect } from '@zegadb/lib/client'
-
-export default {
-  async fetch(req, env) {
-    const zega = connect({ url: env.ZEGA_GRAPH_URL, key: env.ZEGA_GRAPH_KEY })
-    const people = await zega.query<{ name: string }[]>('{ Person { name } }')
-    return Response.json(people)
-  },
-}
-```
-
-The same in Node or Bun, against a local server (`zega-server start --token-file ./token`;
+Against a local or self-hosted server (`zega-server start --token-file ./token`;
 leave `key` out for one started without a token):
 
 ```js
@@ -118,16 +103,26 @@ await zega.mutate(zql`mutation { Person(name: ${'Ada'}) { name } }`)
 console.log(await zega.query('{ Person { name } }')) // [ { name: 'Ada' } ]
 ```
 
-`zega dev --local-graph` runs a function with `ZEGA_GRAPH_URL` pointing at a
-local `zega-server` (default `http://127.0.0.1:9342`), and `--cloud-graph <id>`
-at a cloud graph, so the function above runs unchanged against either.
+In a Workers-style handler, pass the server's URL and token via `env`:
+
+```ts
+import { connect } from '@zegadb/lib/client'
+
+export default {
+  async fetch(req, env) {
+    const zega = connect({ url: env.ZEGA_GRAPH_URL, key: env.ZEGA_GRAPH_KEY })
+    const people = await zega.query<{ name: string }[]>('{ Person { name } }')
+    return Response.json(people)
+  },
+}
+```
 
 ### Calls
 
 - `connect({ url, key?, schema?, fetch?, readMethod? })` sends nothing until the first call.
-  `url` is a server's address or a graph's (`https://<graph>.zegadb.com`, or its
-  own domain); `key` goes out as `Authorization: Bearer <key>`; `fetch` is your own
-  (a service binding, a test double).
+  `url` is the running server's address (for example `http://127.0.0.1:9342` or your
+  self-hosted server URL); `key` goes out as `Authorization: Bearer <key>`; `fetch` is
+  your own (a service binding, a test double).
 - `zega.query<T>(zql, options?)` runs a read and returns its result. `zega.mutate<T>(zql, options?)`
   runs a statement that writes (it takes any statement). `T` is what you say you
   will get; nothing checks the data against it.
@@ -146,10 +141,10 @@ older-server use. `Auth` is built in on every graph.
 **Reads and writes.** The server tells them apart by method. `query()` sends the HTTP
 `QUERY` method ([RFC 10008](https://www.rfc-editor.org/rfc/rfc10008.html)): safe,
 and a server refuses anything that writes (`not_a_read`, nothing ran), so a read-only
-function cannot be talked into a write. `mutate()` sends `POST`. A target that does
-not know `QUERY` (405 or 501, or an older Zega Cloud router's 404) gets the read as
-`POST` instead, once, and the client remembers; that read runs whatever it is given,
-so for a target you know is old, say `readMethod: 'post'`, and `'query'` never falls back.
+caller cannot be talked into a write. `mutate()` sends `POST`. A server that does
+not know `QUERY` (405 or 501) gets the read as `POST` instead, once, and the client
+remembers; that read runs whatever it is given, so for a target you know is old, say
+`readMethod: 'post'`, and `'query'` never falls back.
 
 **Values.** ZQL has no query parameters, so there is nowhere to pass `vars`. Build a
 statement with the `zql` tag, which writes each `${value}` as an escaped literal (a
@@ -187,8 +182,8 @@ try {
 (a write sent to `query()`), `rate_limited` (429; `retryAfter` is the seconds to wait), `server` (5xx),
 `http` (any other refusal) and `bad_response` (a 2xx that is not a zega answer, so the url is probably
 not a graph). `status` is the HTTP status, 0 when there was no answer. `serverCode` is the server's own
-`code` when it sent one: `query_time_limit`, `invalid_key`, `missing_key`, `spending_cap_reached`,
-`graph_not_ready`. The client never retries; `retryAfter` and the code tell you whether to.
+`code` when it sent one (for example `query_time_limit`, `invalid_key`, `missing_key`). The client
+never retries; `retryAfter` and the code tell you whether to.
 
 ## Scope
 

@@ -1,6 +1,6 @@
 # zegadb
 
-`zega`, the command line for [Zega](https://zega.dev): run a Zega database locally, open the explorer, and build and deploy with Zega Cloud.
+`zega`, the command line for [Zega](https://zega.dev): run a Zega database locally and open the explorer.
 
 ```sh
 npm install --save-dev zegadb
