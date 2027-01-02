@@ -1797,6 +1797,9 @@ impl<'a> Parser<'a> {
             "score" => Ok(Item::Score(alias, span)),
             "distance" => { self.i = start; Ok(Item::Distance(alias, self.distance()?)) }
             "similarity" => { self.i = start; Ok(Item::Similarity(alias, self.similarity()?)) }
+            "cost" => Err(self
+                .err_at(span, "unknown built-in @cost")
+                .with_help(format!("`@cost` is a path bound, not a projected field; {PATH_SYNTAX_HELP}"))),
             _ => Err(self.err_at(span, format!("unknown built-in @{name}"))),
         }
     }
@@ -2082,6 +2085,12 @@ impl<'a> Parser<'a> {
     /// once per nested selection stay small (zegadb/zega#48).
     fn parse_selection(&mut self) -> Result<Selection> {
         let mut selection = self.selection_head()?;
+        self.skip();
+        if self.src[self.i..].starts_with('*') {
+            return Err(self
+                .err("expected a name")
+                .with_help("path/walk quantifiers (`*path`, `*1..N`) go before the arrow: `rel *path -> TargetType { ... }`"));
+        }
         if self.eat("{") {
             while !self.eat("}") {
                 if self.body_writes && self.body_write(&mut selection)? { continue; }
@@ -2227,6 +2236,19 @@ impl<'a> Parser<'a> {
             let start = self.i;
             let by = if self.starts_call("distance", "(") {
                 OrderBy::Distance(self.distance()?)
+            } else if self.src[self.i..].starts_with('@') {
+                let mut look = self.fork();
+                look.i += 1;
+                let help = match look.ident().ok().map(|(name, _)| name).as_deref() {
+                    Some("hops") => "`order by` takes a field name or `@distance(...)`; `@hops` is only valid inside a walk/path target scope `{ ... @hops }` or as a bound in `*path(@hops <= N)`",
+                    Some("cost") => "`order by` takes a field name or `@distance(...)`; bound path cost in `*path(@cost <= N) by &weight`",
+                    _ => "`order by` takes a field name or `@distance(...)`",
+                };
+                return Err(self.err("expected a name").with_help(help));
+            } else if self.src[self.i..].starts_with('&') {
+                return Err(self
+                    .err("expected a name")
+                    .with_help("`order by` takes a node field name or `@distance(...)`, not an edge field `&...`"));
             } else {
                 OrderBy::Field(self.ident()?.0)
             };
@@ -2263,6 +2285,19 @@ impl<'a> Parser<'a> {
                 let unlink = self.eat_word("unlink");
                 let link = unlink || self.eat_word("link");
                 self.skip();
+                if !self.looking_at_ident() && !self.src[self.i..].starts_with('(') {
+                    let dir = arrow(direction);
+                    let example = if path.is_some() {
+                        format!("{field} *path {dir} TargetType {{ ... }}")
+                    } else {
+                        format!("{field} {dir} TargetType {{ ... }}")
+                    };
+                    return Err(self
+                        .err("expected a name")
+                        .with_help(format!(
+                            "expected target Type name after '{dir}' (e.g. {example})"
+                        )));
+                }
                 let start = self.i;
                 let target = self.nested(start, Self::parse_selection)?;
                 Ok(Item::Walk {
@@ -2288,6 +2323,11 @@ impl<'a> Parser<'a> {
         }
         self.skip();
         self.reject_discovery_block()?;
+        if self.src[self.i..].starts_with('*') {
+            return Err(self
+                .err("expected a name")
+                .with_help("path/walk quantifiers (`*path`, `*1..N`) go before the arrow: `rel *path -> TargetType { ... }`"));
+        }
         if self.src[self.i..].starts_with('@') {
             return self.builtin_item(None).map(ItemHead::Done);
         }
@@ -2354,7 +2394,9 @@ impl<'a> Parser<'a> {
         if path.is_some() {
             return Err(self
                 .err(format!("{field} *path needs an arrow and a target"))
-                .with_help(format!("write `{field} *path -> Type(name: \"B\")`")));
+                .with_help(format!(
+                    "syntax is `{field} *path(@cost <= N) by &weight -> TargetType {{ ... }}` or `{field} *path(@hops <= N) -> TargetType {{ ... }}`"
+                )));
         }
         if range.is_some() {
             return Err(self
@@ -2376,19 +2418,31 @@ impl<'a> Parser<'a> {
             self.skip();
             let bound_start = self.i;
             let builtin = self.eat("@");
+            if !builtin && !self.looking_at_ident() {
+                return Err(self
+                    .err("expected a name")
+                    .with_help(PATH_SYNTAX_HELP));
+            }
             let (name, _) = self.ident()?;
             let name_span = self.span_bytes(bound_start, self.i);
             if !builtin && matches!(name.as_str(), "hops" | "cost") {
-                return Err(self.err_at(name_span, format!("`{name}` is a path bound: write `@{name}`")));
+                return Err(self
+                    .err_at(name_span, format!("`{name}` is a path bound: write `@{name}`"))
+                    .with_help(PATH_SYNTAX_HELP));
             }
             let inclusive = if self.eat("<=") {
                 true
             } else if self.eat("<") {
                 false
             } else {
+                let help = if !builtin && name == "by" {
+                    format!("put `by &weight` outside `*path(...)`; {PATH_SYNTAX_HELP}")
+                } else {
+                    PATH_SYNTAX_HELP.to_string()
+                };
                 return Err(self
                     .err("a path bound is `<=` or `<`")
-                    .with_help("write `*path(@hops <= 20)` or `*path(@cost <= 50)`"));
+                    .with_help(help));
             };
             self.skip();
             let value_start = self.i;
@@ -2424,11 +2478,17 @@ impl<'a> Parser<'a> {
                 _ => {
                     return Err(self
                         .err_at(name_span, format!("unknown path bound {name}"))
-                        .with_help("bound a path by `@hops` or `@cost`, e.g. `*path(@cost <= 50)`"))
+                        .with_help(format!("bound a path by `@hops` or `@cost`; {PATH_SYNTAX_HELP}")))
                 }
             };
             let bound_span = self.span_bytes(bound_start, self.i);
-            self.expect(")")?;
+            if !self.eat(")") {
+                return Err(self
+                    .err("expected )")
+                    .with_help(format!(
+                        "a path takes a single bound (`@hops` or `@cost`); {PATH_SYNTAX_HELP}"
+                    )));
+            }
             Some((bound, bound_span))
         } else {
             None
@@ -2680,7 +2740,7 @@ impl<'a> Parser<'a> {
                     .err("`same` starts a chain, or ends one after `in`")
                     .with_help("write `same team in arena`, or `has studio in city in same country`"));
             }
-            hops.push(self.hop(false)?);
+            hops.push(self.hop(false, None)?);
         }
         loop {
             self.skip();
@@ -2709,7 +2769,11 @@ impl<'a> Parser<'a> {
             if same {
                 self.expect_word("same")?;
             }
-            hops.push(self.hop(same)?);
+            let prev = hops
+                .last()
+                .map(|hop| hop.field.clone())
+                .or_else(|| from.as_ref().map(|s| s.name.clone()));
+            hops.push(self.hop(same, prev.as_deref())?);
         }
         let end = self.i;
         let chain = Chain {
@@ -2723,7 +2787,7 @@ impl<'a> Parser<'a> {
 
     /// One hop: a relationship's name, `N hops` or `within N hops`, and a
     /// test in parentheses.
-    fn hop(&mut self, same: bool) -> Result<Hop> {
+    fn hop(&mut self, same: bool, prev_field: Option<&str>) -> Result<Hop> {
         self.skip();
         let start = self.i;
         let (field, span) = self.ident()?;
@@ -2752,6 +2816,27 @@ impl<'a> Parser<'a> {
             return Err(self.err_at(span, "a join takes one hop").with_help(format!("write `in same {field}`")));
         }
         let test = self.hop_condition()?;
+        if test.is_none() {
+            self.skip();
+            let rest = &self.src[self.i..];
+            if rest.starts_with('=')
+                || rest.starts_with("!=")
+                || rest.starts_with("<>")
+                || rest.starts_with(':')
+                || rest.starts_with('<')
+                || rest.starts_with('>')
+            {
+                let help = match prev_field {
+                    Some(prev) => format!(
+                        "filter walks put field tests in parentheses: write `has {prev}({field} = ...)` if `{field}` is a field on `{prev}`, or `has {prev} in {field}(field = ...)` if `{field}` is a relationship"
+                    ),
+                    None => format!(
+                        "filter walks put field tests in parentheses: write `has {field}(field = ...)` (or `{field} = ...` if `{field}` is a field on this type)"
+                    ),
+                };
+                return Err(self.err("expected )").with_help(help));
+            }
+        }
         Ok(Hop { field, span, repeat, same, test })
     }
 
@@ -2799,7 +2884,7 @@ impl<'a> Parser<'a> {
         };
         if !self.eat_word("hops") {
             return Err(self.err("expected `hops`").with_help(format!(
-                "write `{field} 2 hops`, `{field} max 3 hops`, `{field} min 2 hops` or `{field} min 2 max 4 hops`"
+                "write `{field} 2 hops`, `{field} max 3 hops`, `{field} min 2 hops` or `{field} min 2 max 4 hops`; for shortest path, {PATH_SYNTAX_HELP}"
             )));
         }
         let span = self.span_bytes(start, self.i);
@@ -2890,8 +2975,12 @@ impl<'a> Parser<'a> {
         let chain = p.old_walk(field);
         let span = self.span_bytes(start, p.i.max(start + field.len()));
         let help = match chain {
-            Some(chain) => format!("write `has {chain}`"),
-            None => format!("write `has {field}(…)`, and `in` for each further hop"),
+            Some(chain) => format!(
+                "write `has {chain}` (filter walks omit the target type: `has rel(field = value)` or `has rel in subRel(field = value)`)"
+            ),
+            None => format!(
+                "write `has {field}(field = value)` or `has {field} in subRel(field = value)` (filter walks omit the target type)"
+            ),
         };
         self.err_at(span, "a walk in a filter doesn't name the type: the schema knows it")
             .with_help(help)
@@ -2996,7 +3085,12 @@ impl<'a> Parser<'a> {
         let span = self.span_bytes(start, self.i);
         if builtin {
             if field != "id" {
-                return Err(self.err_at(span, format!("unknown filter built-in @{field}")));
+                let err = self.err_at(span, format!("unknown filter built-in @{field}"));
+                return Err(if matches!(field.as_str(), "cost" | "hops") {
+                    err.with_help(format!("`@{field}` is a path bound, not a filter field; {PATH_SYNTAX_HELP}"))
+                } else {
+                    err
+                });
             }
             field = "@id".into();
         }
@@ -4218,7 +4312,7 @@ impl Check<'_> {
                             Some("a range walks rows that are already stored".into()),
                         );
                     }
-                    self.walk(sel, field, *span, *direction, target);
+                    self.walk(sel, field, *span, *direction, target, path.is_some());
                     if *unlink && !self.mutation { self.push(*span, "unlink belongs in a mutation", None); }
                     if self.mutation && !unlink {
                         self.require_edge_fields(sel, field, *span, target);
@@ -4454,7 +4548,7 @@ impl Check<'_> {
             self.push(
                 hop.span,
                 format!("{} has no relationship {}", names.join(" or "), hop.field),
-                Some(field_help(self.schema, &names, &hop.field)),
+                Some(rel_help(self.schema, &names, &hop.field)),
             );
         }
         None
@@ -4643,19 +4737,40 @@ impl Check<'_> {
         span: Span,
         direction: Direction,
         target: &Selection,
+        is_path: bool,
     ) {
         let Some(edge) = find_edge(self.schema, &sel.type_name, field) else {
+            let help = if self.schema.prop(&sel.type_name, field).is_ok() {
+                let rels = rel_names(self.schema, &[sel.type_name.as_str()]);
+                let avail = if rels.is_empty() {
+                    format!(" ({} has no relationships)", sel.type_name)
+                } else {
+                    format!("; available relationships on {}: {}", sel.type_name, rels.join(", "))
+                };
+                if is_path {
+                    format!("`*path` must follow a relationship name, not scalar field `{field}`{avail}")
+                } else {
+                    format!("`{field}` is a scalar field, not a relationship{avail}")
+                }
+            } else {
+                rel_help(self.schema, &[sel.type_name.as_str()], field)
+            };
             self.push(
                 span,
                 format!("{} has no relationship {field}", sel.type_name),
-                Some(field_help(self.schema, &[sel.type_name.as_str()], field)),
+                Some(help),
             );
             return;
         };
-        let Some((_, _, schema_dir, targets, many)) = edge.as_edge() else {
+        let Some((_, _, schema_dir, targets, _many)) = edge.as_edge() else {
             return;
         };
         if direction != schema_dir {
+            let target_example = if targets.len() == 1 {
+                targets[0].clone()
+            } else {
+                format!("({})", targets.join(" | "))
+            };
             self.push(
                 span,
                 format!(
@@ -4665,9 +4780,12 @@ impl Check<'_> {
                     arrow(direction)
                 ),
                 Some(format!(
-                    "`{field}` points {} {}",
+                    "{}.{} points `{}` (not `{}`): try `{field} {} {target_example}`",
+                    sel.type_name,
+                    field,
                     arrow(schema_dir),
-                    show_targets(targets, many)
+                    arrow(direction),
+                    arrow(schema_dir),
                 )),
             );
         }
@@ -5132,29 +5250,112 @@ fn type_help(schema: &Schema, wanted: &str) -> String {
     }
 }
 
-fn field_help(schema: &Schema, type_names: &[&str], wanted: &str) -> String {
+const PATH_SYNTAX_HELP: &str = "syntax is `<rel> *path(@cost <= N) by &weight -> TargetType { ... }` or `<rel> *path(@hops <= N) -> TargetType { ... }`";
+
+fn rel_names<'a>(schema: &'a Schema, type_names: &[&str]) -> Vec<&'a str> {
+    let mut names = Vec::new();
+    for ty_name in type_names {
+        let Some(ty) = schema.types.iter().find(|ty| ty.name == *ty_name) else {
+            continue;
+        };
+        for field in &ty.fields {
+            if let Field::Edge { field, .. } = field {
+                if !names.contains(&field.as_str()) {
+                    names.push(field.as_str());
+                }
+            }
+        }
+    }
+    names
+}
+
+fn rel_help(schema: &Schema, type_names: &[&str], wanted: &str) -> String {
     let mut options: Vec<(&str, String)> = Vec::new();
     for ty_name in type_names {
         let Some(ty) = schema.types.iter().find(|ty| ty.name == *ty_name) else {
             continue;
         };
         for field in &ty.fields {
+            if let Field::Edge {
+                field,
+                direction,
+                targets,
+                many,
+                ..
+            } = field
+            {
+                if !options.iter().any(|(name, _)| *name == field.as_str()) {
+                    options.push((
+                        field,
+                        format!(
+                            "`{field} {} {}`",
+                            arrow(*direction),
+                            show_targets(targets, *many)
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    let ty_label = if type_names.is_empty() {
+        "this type".to_string()
+    } else {
+        type_names.join(" or ")
+    };
+    if options.is_empty() {
+        return format!("{ty_label} has no relationships");
+    }
+    let list = options
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if let Some(hit) = closest(wanted, options.iter().map(|(name, _)| *name)) {
+        let how = options
+            .iter()
+            .find(|(name, _)| *name == hit)
+            .map(|(_, how)| how.as_str())
+            .unwrap_or(hit);
+        return format!("did you mean {how}? Available relationships on {ty_label}: {list}");
+    }
+    format!("available relationships on {ty_label}: {list}")
+}
+
+fn field_help(schema: &Schema, type_names: &[&str], wanted: &str) -> String {
+    let mut options: Vec<(&str, String)> = Vec::new();
+    let mut props: Vec<&str> = Vec::new();
+    let mut edges: Vec<&str> = Vec::new();
+    for ty_name in type_names {
+        let Some(ty) = schema.types.iter().find(|ty| ty.name == *ty_name) else {
+            continue;
+        };
+        for field in &ty.fields {
             match field {
-                Field::Prop { name, .. } => options.push((name, format!("`{name}`"))),
+                Field::Prop { name, .. } => {
+                    if !props.contains(&name.as_str()) {
+                        props.push(name.as_str());
+                    }
+                    options.push((name, format!("`{name}`")));
+                }
                 Field::Edge {
                     field,
                     direction,
                     targets,
                     many,
                     ..
-                } => options.push((
-                    field,
-                    format!(
-                        "`{field} {} {}`",
-                        arrow(*direction),
-                        show_targets(targets, *many)
-                    ),
-                )),
+                } => {
+                    if !edges.contains(&field.as_str()) {
+                        edges.push(field.as_str());
+                    }
+                    options.push((
+                        field,
+                        format!(
+                            "`{field} {} {}`",
+                            arrow(*direction),
+                            show_targets(targets, *many)
+                        ),
+                    ));
+                }
             }
         }
     }
@@ -5166,18 +5367,21 @@ fn field_help(schema: &Schema, type_names: &[&str], wanted: &str) -> String {
             .unwrap_or(hit);
         return format!("did you mean {how}?");
     }
-    if options.is_empty() {
-        return format!(
-            "{} has no fields",
-            type_names.first().copied().unwrap_or("this type")
-        );
+    let ty_label = if type_names.is_empty() {
+        "this type".to_string()
+    } else {
+        type_names.join(" or ")
+    };
+    match (props.is_empty(), edges.is_empty()) {
+        (true, true) => format!("{ty_label} has no fields"),
+        (false, true) => format!("available fields on {ty_label}: {}", props.join(", ")),
+        (true, false) => format!("available relationships on {ty_label}: {}", edges.join(", ")),
+        (false, false) => format!(
+            "available fields on {ty_label}: {}; relationships: {}",
+            props.join(", "),
+            edges.join(", ")
+        ),
     }
-    let list = options
-        .iter()
-        .map(|(name, _)| *name)
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("{} has {list}", type_names[0])
 }
 
 #[cfg(test)]
@@ -5271,7 +5475,10 @@ mod tests {
             .iter()
             .find(|diag| diag.message.contains("does not point"))
             .unwrap();
-        assert_eq!(diag.help.as_deref(), Some("`playsFor` points -> Team"));
+        assert_eq!(
+            diag.help.as_deref(),
+            Some("Player.playsFor points `->` (not `<-`): try `playsFor -> Team`")
+        );
         assert_eq!(marked(query, diag), "playsFor");
     }
 
@@ -5534,6 +5741,184 @@ mod tests {
             assert_eq!(built.as_str(), url);
             assert_eq!(built.to_file_path().unwrap(), path);
         }
+    }
+
+    #[test]
+    fn diagnostic_hints_cover_common_zql_mistakes() {
+        let schema = r#"
+            type Port {
+              code: String
+              name: String
+              ferry -> Port[] { waitDays: Int }
+            }
+            type Component {
+              name: String
+              usedBy -> Component[]
+            }
+            type Show {
+              title: String
+              episodes -> Episode[]
+              creator -> Person
+            }
+            type Episode {
+              title: String
+            }
+            type Artist {
+              name: String
+              genre: String
+              songs -> Song[]
+            }
+            type Song {
+              title: String
+            }
+            type Service {
+              name: String
+              owner <- Person
+            }
+            type Person {
+              name: String
+              owner -> Service[]
+            }
+            type Product {
+              name: String
+              maker -> Maker
+            }
+            type Maker {
+              name: String
+              country -> Country
+            }
+            type Country {
+              iso: String
+            }
+        "#;
+
+        // 1a. Missing target type after `->` / `<-`.
+        let report = diagnose(schema, "{ Port { ferry *path -> { code } } }");
+        assert_eq!(report.diagnostics[0].message, "expected a name");
+        let help = report.diagnostics[0].help.as_deref().unwrap_or("");
+        assert!(
+            help.contains("expected target Type name after '->'") && help.contains("TargetType"),
+            "{help}"
+        );
+
+        let report = diagnose(schema, "{ Service { owner <- { name } } }");
+        assert_eq!(report.diagnostics[0].message, "expected a name");
+        let help = report.diagnostics[0].help.as_deref().unwrap_or("");
+        assert!(help.contains("expected target Type name after '<-'"), "{help}");
+
+        // 1b. Quantifier `*path` / `*1..N` placed after target type.
+        for query in [
+            "{ Component { usedBy -> Component *path { name } } }",
+            "{ Component { usedBy -> Component *1..3 { name } } }",
+        ] {
+            let report = diagnose(schema, query);
+            assert_eq!(report.diagnostics[0].message, "expected a name", "{query}");
+            let help = report.diagnostics[0].help.as_deref().unwrap_or("");
+            assert!(
+                help.contains("before the arrow") && help.contains("rel *path -> TargetType"),
+                "{query}: {help}"
+            );
+        }
+
+        // 1c. `@hops` in root `order by`.
+        let report = diagnose(schema, "{ Port order by @hops { code } }");
+        assert_eq!(report.diagnostics[0].message, "expected a name");
+        let help = report.diagnostics[0].help.as_deref().unwrap_or("");
+        assert!(help.contains("@hops") && help.contains("walk/path"), "{help}");
+
+        // 2a. Missing relationship lists available relationships + closest match.
+        let report = diagnose(schema, "{ Show { episode -> Episode { title } } }");
+        assert_eq!(report.diagnostics[0].message, "Show has no relationship episode");
+        let help = report.diagnostics[0].help.as_deref().unwrap_or("");
+        assert!(
+            help.contains("episodes") && help.contains("Available relationships on Show: episodes, creator"),
+            "{help}"
+        );
+
+        // 2b. Missing field (edit distance > 2) lists available fields & relationships.
+        let report = diagnose(schema, "{ Artist { discography } }");
+        assert_eq!(report.diagnostics[0].message, "Artist has no field discography");
+        let help = report.diagnostics[0].help.as_deref().unwrap_or("");
+        assert!(
+            help.contains("available fields on Artist: name, genre") && help.contains("relationships: songs"),
+            "{help}"
+        );
+
+        // 2c. Scalar field before `*path` or arrow.
+        let report = diagnose(schema, "{ Port { name *path -> Port { code } } }");
+        assert_eq!(report.diagnostics[0].message, "Port has no relationship name");
+        let help = report.diagnostics[0].help.as_deref().unwrap_or("");
+        assert!(
+            help.contains("`*path` must follow a relationship name, not scalar field `name`")
+                && help.contains("available relationships on Port: ferry"),
+            "{help}"
+        );
+
+        // 3. Reversed arrow direction gives explicit valid arrow + target example.
+        let report = diagnose(schema, "{ Service { owner -> Person { name } } }");
+        assert_eq!(report.diagnostics[0].message, "Service.owner does not point ->");
+        assert_eq!(
+            report.diagnostics[0].help.as_deref(),
+            Some("Service.owner points `<-` (not `->`): try `owner <- Person`")
+        );
+
+        // 4. `*path(...)` bound & syntax errors include canonical 1-line grammar hint.
+        for (query, expected_msg) in [
+            (
+                "{ Port(code: \"A\") { ferry *path(by &waitDays <= 30) -> Port(code: \"B\") { code } } }",
+                "a path bound is `<=` or `<`",
+            ),
+            (
+                "{ Port(code: \"A\") { ferry *path(@hops <= 2 && @cost <= 20) -> Port(code: \"B\") { code } } }",
+                "expected )",
+            ),
+            (
+                "{ Port(code: \"A\") { ferry *path } }",
+                "ferry *path needs an arrow and a target",
+            ),
+            (
+                "{ Port(code: \"A\") { ferry 3 -> Port { code } } }",
+                "expected `hops`",
+            ),
+            (
+                "{ Port(code: \"A\") { ferry *path by &waitDays -> Port(code: \"B\") @cost <= 600 { code } } }",
+                "unknown built-in @cost",
+            ),
+            (
+                "{ Port(code: \"A\") { ferry *path(&waitDays <= 30) -> Port(code: \"B\") { code } } }",
+                "expected a name",
+            ),
+        ] {
+            let report = diagnose(schema, query);
+            assert_eq!(report.diagnostics[0].message, expected_msg, "{query}: {:?}", report.diagnostics);
+            let help = report.diagnostics[0].help.as_deref().unwrap_or("");
+            assert!(
+                help.contains("*path(@cost <= N) by &weight -> TargetType")
+                    && help.contains("*path(@hops <= N) -> TargetType"),
+                "{query}: {help}"
+            );
+        }
+
+        // 5. Filter walk errors: missing parens on `has maker in country = "JP"` & typed filter walk.
+        let report = diagnose(schema, r#"{ Product(has maker in country = "JP") { name } }"#);
+        assert_eq!(report.diagnostics[0].message, "expected )");
+        let help = report.diagnostics[0].help.as_deref().unwrap_or("");
+        assert!(
+            help.contains("has maker(country = ...)") && help.contains("has maker in country(field = ...)"),
+            "{help}"
+        );
+
+        let report = diagnose(schema, r#"{ Product(maker -> Maker(name = "Acme")) { name } }"#);
+        assert_eq!(
+            report.diagnostics[0].message,
+            "a walk in a filter doesn't name the type: the schema knows it"
+        );
+        let help = report.diagnostics[0].help.as_deref().unwrap_or("");
+        assert!(
+            help.contains(r#"write `has maker(name = "Acme")`"#)
+                && help.contains("filter walks omit the target type"),
+            "{help}"
+        );
     }
 }
 

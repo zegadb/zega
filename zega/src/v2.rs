@@ -988,7 +988,7 @@ fn read(
                 root.type_span,
                 format!("{} matched {n} rows", root.type_name),
             )
-            .with_help("an equality filter has to match one row")),
+            .with_help("an equality filter has to match one row; add `order by <field>` or `limit N` to return a list, or filter by a unique key for a single object")),
         };
     }
     let mut rows = Vec::new();
@@ -3550,6 +3550,15 @@ mod tests {
         assert!(
             unique_set.to_string().contains("Book matched 2 rows"),
             "{unique_set}"
+        );
+        let read_multi = zega
+            .run_lang(SCHEMA, r#"{ Book(title = "Twin") { title } }"#)
+            .unwrap_err()
+            .to_string();
+        assert!(read_multi.contains("Book matched 2 rows"), "{read_multi}");
+        assert!(
+            read_multi.contains("add `order by <field>` or `limit N` to return a list, or filter by a unique key for a single object"),
+            "{read_multi}"
         );
         assert!(zega.graph_json().unwrap()["rels"]
             .as_array()

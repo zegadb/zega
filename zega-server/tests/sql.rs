@@ -114,6 +114,31 @@ async fn refusals_carry_their_code() {
 }
 
 #[tokio::test]
+async fn bad_json_bodies_include_expected_shape_hints() {
+    let server = start(Storage::Sqlite).await;
+    for (path, expected_hint) in [
+        ("/sql", r#"expected {"sql": "...", "params": [...]}"#),
+        (
+            "/transaction",
+            r#"expected {"steps": [{"sql": "...", "params": [...]} | {"zql": "...", "schema": "..."}]}"#,
+        ),
+        (
+            "/deliveries",
+            r#"expected {"source_id": "...", "txid": "...", "document": "..."}"#,
+        ),
+        (
+            "/deliveries/batch",
+            r#"expected {"source_id": "...", "deliveries": [{"txid": "...", "document": "..."}]}"#,
+        ),
+    ] {
+        let (status, body) = call(&server, path, json!({"wrong": 1})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        let err = body["error"].as_str().unwrap_or("");
+        assert!(err.contains(expected_hint), "{path}: {err}");
+    }
+}
+
+#[tokio::test]
 async fn a_delivery_is_applied_once_on_either_storage() {
     for storage in [Storage::File, Storage::Sqlite] {
         let server = start(storage).await;
