@@ -126,13 +126,20 @@ async fn run(
     }
 }
 
+fn bad_json(rejection: JsonRejection, expected: &str) -> Response {
+    error(
+        StatusCode::BAD_REQUEST,
+        format!("{}; expected {expected}", rejection.body_text()),
+    )
+}
+
 pub async fn sql(State(state): State<AppState>, headers: HeaderMap, request: Result<Json<SqlRequest>, JsonRejection>) -> Response {
     if !authorized(&headers, &state) {
         return error(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     let Json(request) = match request {
         Ok(request) => request,
-        Err(rejection) => return error(StatusCode::BAD_REQUEST, rejection.body_text()),
+        Err(rejection) => return bad_json(rejection, r#"{"sql": "...", "params": [...]}"#),
     };
     run(state, move |db, _| {
         let params = params(&request.params)?;
@@ -151,7 +158,12 @@ pub async fn transaction(
     }
     let Json(request) = match request {
         Ok(request) => request,
-        Err(rejection) => return error(StatusCode::BAD_REQUEST, rejection.body_text()),
+        Err(rejection) => {
+            return bad_json(
+                rejection,
+                r#"{"steps": [{"sql": "...", "params": [...]} | {"zql": "...", "schema": "..."}]}"#,
+            );
+        }
     };
     run(state, move |db, failed| {
         db.transaction(|tx| {
@@ -205,7 +217,12 @@ pub async fn deliver(
     }
     let Json(request) = match request {
         Ok(request) => request,
-        Err(rejection) => return error(StatusCode::BAD_REQUEST, rejection.body_text()),
+        Err(rejection) => {
+            return bad_json(
+                rejection,
+                r#"{"source_id": "...", "txid": "...", "document": "..."}"#,
+            );
+        }
     };
     let ran = tokio::task::spawn_blocking(move || {
         state
@@ -286,7 +303,12 @@ pub async fn deliver_batch(
     }
     let Json(request) = match request {
         Ok(request) => request,
-        Err(rejection) => return error(StatusCode::BAD_REQUEST, rejection.body_text()),
+        Err(rejection) => {
+            return bad_json(
+                rejection,
+                r#"{"source_id": "...", "deliveries": [{"txid": "...", "document": "..."}]}"#,
+            );
+        }
     };
     let ran = tokio::task::spawn_blocking(move || {
         let db = state.zega.write().map_err(|_| zega::receipts::BatchError {

@@ -99,7 +99,7 @@ execution error: error: Player matched 2 rows
   query:2:3
     Player(name: "Alice") { salary }
     ^^^^^^
-  help: an equality filter has to match one row
+  help: an equality filter has to match one row; add `order by <field>` or `limit N` to return a list, or filter by a unique key for a single object
 ```
 
 ### No match for set or link
