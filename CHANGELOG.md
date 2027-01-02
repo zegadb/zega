@@ -4,6 +4,18 @@ Changes that affect code using the `zega` crate, newest first. File formats
 (WAL, snapshot, `.graph`) have their own versions; see
 [docs/graph-format.md](docs/graph-format.md).
 
+## 0.2.6
+
+- **Actionable ZQL diagnostics & SQLite JSON 400 hints (#220).** Adds targeted
+  `help:` hints for missing target types after `->`/`<-`, misplaced `*path`/hop
+  quantifiers, `@hops` in `order by`, missing fields/relationships (including
+  scalar fields before `*path`), reversed arrows, `*path(...)` syntax/bounds,
+  filter-walk `has`/`in` mistakes, and multi-row equality lookups, plus
+  expected JSON body shapes on `POST /sql`, `/transaction`, `/deliveries`, and
+  `/deliveries/batch` 400 errors.
+- **Post-quantum HTTPS client TLS (#218).** Switches `rustls` crypto provider
+  to `aws-lc-rs` so Zega's HTTPS clients negotiate `X25519MLKEM768`.
+
 ## 0.2.5
 
 - **Bulk loading (#127, #128).** `zega-server import graph.jsonl --data <dir>
